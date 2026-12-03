@@ -90,6 +90,61 @@ the folder Prism keeps up to date. A copy added by hand doesn't update by itself
 to Prism after a Prism update), and it has the same ID as the store version, so only one of
 them can be installed at a time.
 
+## Media previews in the popup
+
+Under the media list, the popup shows what those streams actually are, so you can pick the right
+row before committing a download. Previews are best effort: any failure falls back to the plain
+kind icon, and nothing about them changes how capture or downloads work. The number on the toolbar
+icon counts the rows you see — one row per stream, so an icon reading 3 means three videos, not
+three HTTP responses.
+
+* **Streams keep their row and their Download button.** Progressive video rows gain a full-width 94 px
+  strip — the strip is the control, there is no button on top of the poster: hovering plays a silent looping
+  preview, clicking it plays with sound on Prism's own bar (the browser's player overlay never opens), clicking
+  again takes sound off and keeps the silent loop going. Starting a preview moves focus out of the page, so
+  keyboard input goes to the popup, not to the site behind it. Only one preview plays at a time — starting
+  another stops the previous one. Audio rows get a play/pause button plus a seek slider, and the button shows a
+  pause face while that row owns playback; the slider stays disabled until that file's own response shows
+  byte-range support (a partial reply or an `Accept-Ranges` advertisement — Prism never sends its own probe
+  request). Closing the popup ends playback (previews live inside the popup).
+* **Rows belong to the view you are looking at.** Media lists follow the tab: navigating clears them, and so does
+  a single-page app changing views without a navigation (`history.pushState`) — an open popup notices within a
+  few seconds, releases any preview from the previous view, and lists only what the new view asked for. Nothing
+  from a page you left keeps playing in a strip you are watching now.
+* **HLS/DASH rows stay metadata only**: name, quality, size and the poster the page declares
+  (**Stream manifest · Download in Prism**). Prism never demuxes a manifest for a preview.
+* **One video gets one row, whatever the player fetched.** Players often request the same video several times —
+  an HD copy, an SD copy, and addresses whose signature refreshes mid-playback. Those copies share a row, listed
+  best quality first, so clicking a player never multiplies the list. The chip at the row's top-left names the copy
+  in use; open it for every address the site requested. Choosing an entry switches what the row previews *and* what
+  its Download button sends: each address is its own file, sent with its recorded headers, so nothing is hidden away.
+  A lone stream shows no chip, because there is nothing to choose.
+* **Images band**: a grid of thumbnails under the streams, switched by *Show page images in
+  “Media on this page”* in the extension options (on by default). Hovering a tile blurs it and
+  shows its name and a download glyph; clicking sends that one image to Prism exactly like *All
+  images* does, and the popup says *Sent to Prism*. Tiny avatars and tracking pixels are dropped
+  after they decode, duplicates and fragments collapse into one tile, the list caps at 60 tiles per tab, an
+  avatar-sized image leaves the grid (the heading count follows), and images whose address is dead disappear
+  instead of leaving a broken box.
+* **Nothing loads until the popup is open**, at most six requests at a time, and each asset is
+  tried once: an expired or signed link that fails gets a glyph, not a retry loop. A heavy page is
+  not slowed down by previews. The list tracks the page while you watch it: streams that start after
+  the popup opened (infinite scroll, a feed loading more, a player starting late) appear on their own,
+  within about a second, without closing and reopening the popup — including extra copies of a video that already
+  has a row, which arrive inside that row's quality menu.
+* **Privacy**: preview fetches attach **no** cookies collected by Prism and carry no Referrer of their own:
+  image tiles ask for none (`referrerpolicy="no-referrer"`), and header-replay rules write an explicit Referer
+  where a stream needs one. HTML defines that attribute for links, images, frames and scripts rather than media
+  elements, so on engines that ignore it for `<video>`/`<audio>` the fallback is the browser's default — this
+  popup's bare origin, never a page address inside it. Previews reuse only the Referrer/Origin the page's own
+  player already sent for that stream — replayed for exactly the file address being previewed, never for other
+  files on that host. On sites you excluded
+  (*Excluded sites* in the options) and on the account-lock sites Prism refuses for video,
+  previews do not enumerate, load, inject headers, or accept clicks — the section reads
+  **“Prism is off on this site.”**
+* Previews need Chromium-family browsers (Chrome, Edge, Brave, Opera, Vivaldi); Firefox ships the
+  same markup and header path but degrades more often where autoplay policies block muted loops.
+
 ## Privacy
 
 The extension sends a download's address, the page it came from, the browser's user agent

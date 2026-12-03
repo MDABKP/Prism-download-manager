@@ -8,6 +8,9 @@ import type { ActionResult, InternalMessage, PopupState } from '../shared/messag
 import { visibleMedia } from '../shared/media';
 import { PROTOCOL_VERSION } from '../shared/protocol';
 import { normalizeSettings } from '../shared/settings';
+import { loadPreviewPrefs, savePreviewPrefs } from '../shared/preview-prefs';
+import { configurePreviewHeaderCleanup, ensureStreamRule, observedRange, previewGate, runPreviewTeardown, scanForPopup, PREVIEW_OFF } from './previews';
+import { sendSingleImage } from './send-image';
 import { reflectConnection, setTabCount } from './badge';
 import { bypass, initChromiumCapture, initFirefoxCapture, lastCapture } from './capture';
 import { collectAndSend } from './collect';
@@ -15,7 +18,9 @@ import { EXTENSION_VERSION, actionTimeout, detectBrowser, tabInfo, userAgent } f
 import { createMenus, handleMenuClick, initMenus, sendSingleLink } from './menus';
 import { native } from './native';
 import { initRequestTracking } from './requests';
-import { getTabMedia, initSniffer } from './sniffer';
+import { initPreviews } from './posters';
+import { beginPreviewHeaderSweep, clearAllPreviewHeaders, initPreviewHeaders } from './preview-headers';
+import { getTabMedia, initSniffer, onTabMediaChanged } from './sniffer';
 import { applyAppSettings, getConnection, getState, markConnected, markFailure, onConnectionChange, updateState } from './state';
 import { isAllowedSender } from './sender';
 import { downloadMedia, sendVideo, videoOptions } from './video';
@@ -36,6 +41,13 @@ onConnectionChange(reflectConnection);
 
 initRequestTracking();
 initSniffer();
+// Streams that arrive while a popup is open - infinite scroll, a feed loading more, a player starting late -
+// reach that popup directly. Without this its list freezes on what was sniffed the moment it opened.
+onTabMediaChanged((tabId) => {
+  api.runtime.sendMessage({ kind: 'mediaChanged', tabId }).catch(() => {});
+});
+initPreviews();
+initPreviewHeaders();
 if (IS_FIREFOX) initFirefoxCapture();
 else initChromiumCapture();
 initMenus();
@@ -78,6 +90,10 @@ api.alarms?.onAlarm.addListener((a) => {
 });
 // Worker (re)start: open the port right away so the first capture is warm.
 helloQuietly();
+// Preview header rules outlive the service worker, so every start begins by dropping them all. Rule installs
+// await this sweep (`beginPreviewHeaderSweep` gates `ensure`), so an early play cannot be swept away mid-flight.
+configurePreviewHeaderCleanup(clearAllPreviewHeaders);
+void beginPreviewHeaderSweep().then(() => runPreviewTeardown());
 
 // ---- internal messages ------------------------------------------------------------
 
@@ -92,10 +108,10 @@ async function handle(msg: InternalMessage, sender: chrome.runtime.MessageSender
       await sendVideo(msg.pageUrl, msg.title, msg.option, sender.tab);
       return { ok: true } satisfies ActionResult;
     case 'popupState': {
-      const [state, media, tab] = await Promise.all([getState(), getTabMedia(msg.tabId), tabInfo(msg.tabId)]);
+      const [state, media, tab, prefs] = await Promise.all([getState(), getTabMedia(msg.tabId), tabInfo(msg.tabId), loadPreviewPrefs()]);
       const visible = visibleMedia(media);
       setTabCount(msg.tabId, visible.length);
-      return { connection: getConnection(), media: visible, state, ...(tab?.url ? { tabUrl: tab.url } : {}) } satisfies PopupState;
+      return { connection: getConnection(), media: visible, state, prefs, ...(tab?.url ? { tabUrl: tab.url } : {}) } satisfies PopupState;
     }
     case 'refreshStatus':
       try {
@@ -126,6 +142,29 @@ async function handle(msg: InternalMessage, sender: chrome.runtime.MessageSender
     case 'saveSettings':
       await updateState({ settings: normalizeSettings(msg.settings), settingsSource: 'local' });
       return { ok: true, state: await getState() };
+    case 'savePreviewPrefs':
+      // Extension-local key only: app-synced CaptureSettings and `settingsSource` stay untouched.
+      return { ok: true, prefs: await savePreviewPrefs({ showImages: msg.showImages }) };
+    case 'scanPreviews':
+      return await scanForPopup(msg.tabId);
+    case 'probeRange':
+      // Pure lookup of what the sniffer already saw on this asset's responses (206 / Accept-Ranges).
+      return { ok: true, acceptRanges: await observedRange(msg.tabId, msg.key) } satisfies ActionResult & { acceptRanges: boolean };
+    case 'streamRule':
+      // Referer replay for one row's stream only, scoped by initiator domain; released at teardown/tab close.
+      return { ok: true, id: await ensureStreamRule(msg.tabId, msg.key) } satisfies ActionResult & { id?: number };
+    case 'previewsGone':
+      await runPreviewTeardown();
+      return { ok: true } satisfies ActionResult;
+    case 'downloadImage': {
+      // Site policy is checked again at send time: settings can change while the popup is open.
+      const st = await getState();
+      const pageUrl = (await tabInfo(msg.tabId))?.url;
+      const gate = previewGate(pageUrl, [msg.url], st.settings);
+      if (!gate.allowed) return { ok: false, error: PREVIEW_OFF } satisfies ActionResult;
+      const count = await sendSingleImage(msg.tabId, msg.url, msg.text);
+      return { ok: true, count } satisfies ActionResult;
+    }
     default:
       return { ok: false, error: 'unknown message' };
   }
@@ -133,6 +172,9 @@ async function handle(msg: InternalMessage, sender: chrome.runtime.MessageSender
 
 api.runtime.onMessage.addListener((msg: InternalMessage, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object' || !('kind' in msg)) return false;
+  // `mediaChanged` is a broadcast for UI pages (popup windows listen on their side); the worker that sent
+  // it also receives it, so it must pass through without a reply or a dispatch warning.
+  if ((msg as { kind?: string }).kind === 'mediaChanged') return false;
   if (!isAllowedSender(msg.kind, sender, api.runtime.id, api.runtime.getURL(''))) {
     sendResponse({ ok: false, error: 'unauthorized sender' } satisfies ActionResult);
     return false;

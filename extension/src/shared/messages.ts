@@ -1,6 +1,8 @@
 /** Messages between content scripts / popup / options and the background (field `kind`). */
 import type { ElementSource, MediaItem } from './media';
 import type { BatchKind, VideoStream } from './protocol';
+import type { PreviewPrefs } from './preview-prefs';
+import type { TabPreviews } from './preview-types';
 import type { StoredState } from './settings';
 
 export type ConnectionState = 'unknown' | 'connected' | 'app_down' | 'host_missing' | 'error';
@@ -45,13 +47,23 @@ export type InternalMessage =
   | { kind: 'setPaused'; paused: boolean }
   | { kind: 'openApp'; page?: 'main' | 'browserIntegration' | 'settings' }
   | { kind: 'syncSettings' }
-  | { kind: 'saveSettings'; settings: unknown };
+  | { kind: 'saveSettings'; settings: unknown }
+  | { kind: 'savePreviewPrefs'; showImages: boolean }
+  | { kind: 'scanPreviews'; tabId: number }
+  | { kind: 'downloadImage'; tabId: number; url: string; text?: string }
+  /** Range support observed on this asset's responses (no network probe happens here). */
+  | { kind: 'probeRange'; tabId: number; key: string }
+  /** Create the scoped Referer/Origin rule for one row's stream when its preview starts. */
+  | { kind: 'streamRule'; tabId: number; key: string }
+  | { kind: 'previewsGone' };
 
 export interface PopupState {
   connection: ConnectionInfo;
   media: MediaItem[];
   state: StoredState;
   tabUrl?: string;
+  previews?: TabPreviews;
+  prefs?: PreviewPrefs;
 }
 
 export interface ActionResult {
